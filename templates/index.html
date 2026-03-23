@@ -7,31 +7,33 @@
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body { font-family: Arial, sans-serif; background: #f5f5f5; padding: 24px; }
-    h1   { font-size: 1.4rem; margin-bottom: 8px; color: #222; }
+    h1 { font-size: 1.4rem; margin-bottom: 8px; color: #222; }
 
     .status {
-      display: inline-block; padding: 4px 12px; border-radius: 20px;
-      font-size: .82rem; margin-bottom: 20px;
+      display: inline-block; padding: 4px 12px;
+      border-radius: 20px; font-size: .82rem; margin-bottom: 20px;
     }
     .status.connected    { background: #d4edda; color: #155724; }
     .status.disconnected { background: #f8d7da; color: #721c24; }
 
     .cards { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
-    .card  {
-      flex: 1; min-width: 140px; background: #fff; border-radius: 10px;
-      padding: 20px; text-align: center;
+    .card {
+      flex: 1; min-width: 140px; background: #fff;
+      border-radius: 10px; padding: 20px; text-align: center;
       box-shadow: 0 1px 4px rgba(0,0,0,.08);
     }
-    .card .value { font-size: 2.2rem; font-weight: 700; }
+    .card .value { font-size: 2.2rem; font-weight: 700; color: #333; }
     .card .label { font-size: .82rem; color: #666; margin-top: 4px; }
-    .card.temp    .value { color: #e05030; }
-    .card.humid   .value { color: #2a7acc; }
-    .card.count   .value { color: #2e9e60; }
-    .card.devices .value { color: #7b4fcc; }
 
+    .charts-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+      gap: 20px;
+      margin-bottom: 24px;
+    }
     .chart-box {
       background: #fff; border-radius: 10px; padding: 20px;
-      margin-bottom: 24px; box-shadow: 0 1px 4px rgba(0,0,0,.08);
+      box-shadow: 0 1px 4px rgba(0,0,0,.08);
     }
     .chart-box h2 { font-size: 1rem; margin-bottom: 14px; color: #333; }
 
@@ -50,8 +52,8 @@
       border-radius: 10px; overflow: hidden;
       box-shadow: 0 1px 4px rgba(0,0,0,.08);
     }
-    th { background: #f2f2f2; padding: 10px 14px; text-align: left;
-         font-size: .85rem; color: #555; }
+    th { background: #f2f2f2; padding: 10px 14px;
+         text-align: left; font-size: .85rem; color: #555; }
     td { padding: 9px 14px; font-size: .85rem; border-top: 1px solid #eee; }
     tr:hover td { background: #fafafa; }
   </style>
@@ -59,41 +61,28 @@
 <body>
 
 <h1>Monitoring IoT — ESP32 + Flask + SQLite</h1>
-<span id="ws-status" class="status disconnected">Déconnecté</span>
+<span id="ws-status" class="status disconnected">Deconnecte</span>
 
-<!-- Cartes résumé -->
 <div class="cards">
-  <div class="card temp">
-    <div class="value" id="last-temp">--</div>
-    <div class="label">Température (°C)</div>
-  </div>
-  <div class="card humid">
-    <div class="value" id="last-humid">--</div>
-    <div class="label">Humidité (%)</div>
-  </div>
-  <div class="card count">
+  <div class="card">
     <div class="value" id="total-count">0</div>
     <div class="label">Mesures totales</div>
   </div>
-  <div class="card devices">
+  <div class="card">
     <div class="value" id="device-count">0</div>
-    <div class="label">ESP32 connectés</div>
+    <div class="label">ESP32 connectes</div>
+  </div>
+  <div class="card">
+    <div class="value" id="sensor-count">0</div>
+    <div class="label">Types de capteurs</div>
   </div>
 </div>
 
-<!-- Graphiques -->
-<div class="chart-box">
-  <h2>Température en temps réel</h2>
-  <canvas id="tempChart" height="80"></canvas>
-</div>
-<div class="chart-box">
-  <h2>Humidité en temps réel</h2>
-  <canvas id="humidChart" height="80"></canvas>
-</div>
 
-<!-- Filtre + tableau -->
+<div class="charts-grid" id="charts-grid"></div>
+
 <div class="filter-bar">
-  <label>Appareil :
+  <label>Dispositif :
     <select id="filter-device">
       <option value="">Tous</option>
     </select>
@@ -101,18 +90,18 @@
   <label>Capteur :
     <select id="filter-sensor">
       <option value="">Tous</option>
-      <option value="temperature">Température</option>
-      <option value="humidity">Humidité</option>
     </select>
   </label>
   <button onclick="applyFilter()">Filtrer</button>
+  <button onclick="resetFilter()" style="background:#888;">Reinitialiser</button>
 </div>
+
 
 <table>
   <thead>
     <tr>
-      <th>#</th><th>Device</th><th>Capteur</th>
-      <th>Valeur</th><th>Unité</th><th>Date / Heure</th>
+      <th>#</th><th>Dispositif</th><th>Capteur</th>
+      <th>Valeur</th><th>Unite</th><th>Date / Heure</th>
     </tr>
   </thead>
   <tbody id="table-body"></tbody>
@@ -121,25 +110,80 @@
 <script>
 const MAX_POINTS = 40;
 
-// ── Graphiques ──────────────────────────────────────
-function chartConfig(label, color) {
-  return {
-    type: "line",
-    data: { labels: [], datasets: [{ label, data: [],
-      borderColor: color, backgroundColor: color + "22",
-      tension: 0.3, pointRadius: 3, fill: true }] },
-    options: {
-      animation: false,
-      scales: { x: { display: true }, y: { beginAtZero: false } },
-      plugins: { legend: { display: false } }
+const COLORS = [
+  "#e05030", "#2a7acc", "#2e9e60", "#7b4fcc",
+  "#e08030", "#cc2a7a", "#30a0b0", "#888800"
+];
+
+
+const charts = {};
+let colorIndex = 0;
+const sensorColors = {};
+
+
+function createChart(sensorName) {
+  if (charts[sensorName]) return;
+
+  
+  if (!sensorColors[sensorName]) {
+    sensorColors[sensorName] = COLORS[colorIndex % COLORS.length];
+    colorIndex++;
+  }
+  const color = sensorColors[sensorName];
+
+  
+  const box = document.createElement("div");
+  box.className = "chart-box";
+  box.id = "box-" + sensorName;
+  box.innerHTML = `<h2>${sensorName} — temps reel</h2>
+                   <canvas id="chart-${sensorName}" height="90"></canvas>`;
+  document.getElementById("charts-grid").appendChild(box);
+
+  
+  charts[sensorName] = new Chart(
+    document.getElementById("chart-" + sensorName),
+    {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [{
+          label: sensorName,
+          data: [],
+          borderColor: color,
+          backgroundColor: color + "22",
+          tension: 0.3,
+          pointRadius: 3,
+          fill: true
+        }]
+      },
+      options: {
+        animation: false,
+        scales: {
+          x: { display: true },
+          y: { beginAtZero: false }
+        },
+        plugins: { legend: { display: false } }
+      }
     }
-  };
+  );
+
+  
+  document.getElementById("sensor-count").textContent = Object.keys(charts).length;
+
+  const sel = document.getElementById("filter-sensor");
+  const exists = [...sel.options].some(o => o.value === sensorName);
+  if (!exists) {
+    const opt = document.createElement("option");
+    opt.value = sensorName;
+    opt.textContent = sensorName;
+    sel.appendChild(opt);
+  }
 }
 
-const tempChart  = new Chart(document.getElementById("tempChart"),  chartConfig("Température (°C)", "#e05030"));
-const humidChart = new Chart(document.getElementById("humidChart"), chartConfig("Humidité (%)",      "#2a7acc"));
 
-function addPoint(chart, label, value) {
+function addPoint(sensorName, label, value) {
+  createChart(sensorName);  
+  const chart = charts[sensorName];
   chart.data.labels.push(label);
   chart.data.datasets[0].data.push(value);
   if (chart.data.labels.length > MAX_POINTS) {
@@ -149,10 +193,10 @@ function addPoint(chart, label, value) {
   chart.update();
 }
 
-// ── Tableau ─────────────────────────────────────────
+
 function addRow(r, prepend = false) {
   const tbody = document.getElementById("table-body");
-  const tr    = document.createElement("tr");
+  const tr = document.createElement("tr");
   tr.innerHTML = `
     <td>${r.id}</td>
     <td>${r.device_id}</td>
@@ -161,37 +205,49 @@ function addRow(r, prepend = false) {
     <td>${r.unit}</td>
     <td>${r.timestamp}</td>`;
   if (prepend) tbody.insertBefore(tr, tbody.firstChild);
-  else         tbody.appendChild(tr);
+  else tbody.appendChild(tr);
 }
 
-// ── Chargement initial ──────────────────────────────
+
+function updateCards(r) {
+  
+  let card = document.getElementById("card-" + r.sensor);
+  if (!card) {
+    const color = sensorColors[r.sensor] || "#333";
+    const cardsDiv = document.querySelector(".cards");
+    const newCard = document.createElement("div");
+    newCard.className = "card";
+    newCard.innerHTML = `
+      <div class="value" id="card-${r.sensor}" style="color:${color}">--</div>
+      <div class="label">${r.sensor} ${r.unit ? "("+r.unit+")" : ""}</div>`;
+    cardsDiv.appendChild(newCard);
+    card = document.getElementById("card-" + r.sensor);
+  }
+  card.textContent = r.value;
+}
+
+
 function loadData(deviceId = "", sensor = "") {
-  let url = `/api/data?limit=100`;
-  if (deviceId) url += `&device_id=${deviceId}`;
-  if (sensor)   url += `&sensor=${sensor}`;
+  let url = "/api/data?limit=200";
+  if (deviceId) url += "&device_id=" + deviceId;
+  if (sensor)   url += "&sensor=" + sensor;
 
   fetch(url).then(r => r.json()).then(rows => {
     document.getElementById("table-body").innerHTML = "";
     document.getElementById("total-count").textContent = rows.length;
 
     rows.forEach(r => {
+      addPoint(r.sensor, r.timestamp.slice(11), r.value);
       addRow(r);
-      if (r.sensor === "temperature") addPoint(tempChart,  r.timestamp.slice(11), r.value);
-      if (r.sensor === "humidity")    addPoint(humidChart, r.timestamp.slice(11), r.value);
+      updateCards(r);
     });
-
-    // Dernières valeurs pour les cartes
-    const lastTemp  = [...rows].reverse().find(r => r.sensor === "temperature");
-    const lastHumid = [...rows].reverse().find(r => r.sensor === "humidity");
-    if (lastTemp)  document.getElementById("last-temp").textContent  = lastTemp.value;
-    if (lastHumid) document.getElementById("last-humid").textContent = lastHumid.value;
   });
 }
 
-// ── Liste des devices pour le filtre ────────────────
+
 fetch("/api/devices").then(r => r.json()).then(devices => {
-  const sel = document.getElementById("filter-device");
   document.getElementById("device-count").textContent = devices.length;
+  const sel = document.getElementById("filter-device");
   devices.forEach(d => {
     const opt = document.createElement("option");
     opt.value = d; opt.textContent = d;
@@ -205,34 +261,32 @@ function applyFilter() {
   loadData(device, sensor);
 }
 
+function resetFilter() {
+  document.getElementById("filter-device").value = "";
+  document.getElementById("filter-sensor").value = "";
+  loadData();
+}
+
 loadData();
 
-// ── WebSocket temps réel ─────────────────────────────
-const ws     = new WebSocket(`ws://${location.host}/ws/dashboard`);
-const status = document.getElementById("ws-status");
+const ws = new WebSocket(`ws://${location.host}/ws/dashboard`);
+const statusEl = document.getElementById("ws-status");
 
-ws.onopen  = () => { status.textContent = "Connecté en temps réel"; status.className = "status connected"; };
-ws.onclose = () => { status.textContent = "Déconnecté"; status.className = "status disconnected"; };
+ws.onopen  = () => { statusEl.textContent = "Connecte en temps reel"; statusEl.className = "status connected"; };
+ws.onclose = () => { statusEl.textContent = "Deconnecte"; statusEl.className = "status disconnected"; };
 
 ws.onmessage = (event) => {
   const msg = JSON.parse(event.data);
   if (msg.type !== "new_readings") return;
 
   msg.data.forEach(r => {
-    // Cartes
-    if (r.sensor === "temperature") document.getElementById("last-temp").textContent  = r.value;
-    if (r.sensor === "humidity")    document.getElementById("last-humid").textContent = r.value;
-
-    // Graphiques
-    if (r.sensor === "temperature") addPoint(tempChart,  r.timestamp.slice(11), r.value);
-    if (r.sensor === "humidity")    addPoint(humidChart, r.timestamp.slice(11), r.value);
-
-    // Tableau
+    
+    addPoint(r.sensor, r.timestamp.slice(11), r.value);
     addRow(r, true);
+    updateCards(r);
+    document.getElementById("total-count").textContent =
+      parseInt(document.getElementById("total-count").textContent) + 1;
   });
-
-  document.getElementById("total-count").textContent =
-    parseInt(document.getElementById("total-count").textContent) + msg.data.length;
 };
 </script>
 </body>
