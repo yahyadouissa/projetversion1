@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <title>Monitoring IoT — ESP32</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Arial, sans-serif; background: #f5f5f5; padding: 24px; }
+    h1   { font-size: 1.4rem; margin-bottom: 8px; color: #222; }
+
+    .status {
+      display: inline-block; padding: 4px 12px; border-radius: 20px;
+      font-size: .82rem; margin-bottom: 20px;
+    }
+    .status.connected    { background: #d4edda; color: #155724; }
+    .status.disconnected { background: #f8d7da; color: #721c24; }
+
+    .cards { display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 24px; }
+    .card  {
+      flex: 1; min-width: 140px; background: #fff; border-radius: 10px;
+      padding: 20px; text-align: center;
+      box-shadow: 0 1px 4px rgba(0,0,0,.08);
+    }
+    .card .value { font-size: 2.2rem; font-weight: 700; }
+    .card .label { font-size: .82rem; color: #666; margin-top: 4px; }
+    .card.temp    .value { color: #e05030; }
+    .card.humid   .value { color: #2a7acc; }
+    .card.count   .value { color: #2e9e60; }
+    .card.devices .value { color: #7b4fcc; }
+
+    .chart-box {
+      background: #fff; border-radius: 10px; padding: 20px;
+      margin-bottom: 24px; box-shadow: 0 1px 4px rgba(0,0,0,.08);
+    }
+    .chart-box h2 { font-size: 1rem; margin-bottom: 14px; color: #333; }
+
+    .filter-bar {
+      display: flex; gap: 12px; align-items: center;
+      margin-bottom: 16px; flex-wrap: wrap;
+    }
+    .filter-bar select, .filter-bar button {
+      padding: 6px 12px; border-radius: 6px;
+      border: 1px solid #ccc; font-size: .85rem; cursor: pointer;
+    }
+    .filter-bar button { background: #5a3fcc; color: #fff; border: none; }
+
+    table {
+      width: 100%; border-collapse: collapse; background: #fff;
+      border-radius: 10px; overflow: hidden;
+      box-shadow: 0 1px 4px rgba(0,0,0,.08);
+    }
+    th { background: #f2f2f2; padding: 10px 14px; text-align: left;
+         font-size: .85rem; color: #555; }
+    td { padding: 9px 14px; font-size: .85rem; border-top: 1px solid #eee; }
+    tr:hover td { background: #fafafa; }
+  </style>
+</head>
+<body>
+
+<h1>Monitoring IoT — ESP32 + Flask + SQLite</h1>
+<span id="ws-status" class="status disconnected">Déconnecté</span>
+
+<!-- Cartes résumé -->
+<div class="cards">
+  <div class="card temp">
+    <div class="value" id="last-temp">--</div>
+    <div class="label">Température (°C)</div>
+  </div>
+  <div class="card humid">
+    <div class="value" id="last-humid">--</div>
+    <div class="label">Humidité (%)</div>
+  </div>
+  <div class="card count">
+    <div class="value" id="total-count">0</div>
+    <div class="label">Mesures totales</div>
+  </div>
+  <div class="card devices">
+    <div class="value" id="device-count">0</div>
+    <div class="label">ESP32 connectés</div>
+  </div>
+</div>
+
+<!-- Graphiques -->
+<div class="chart-box">
+  <h2>Température en temps réel</h2>
+  <canvas id="tempChart" height="80"></canvas>
+</div>
+<div class="chart-box">
+  <h2>Humidité en temps réel</h2>
+  <canvas id="humidChart" height="80"></canvas>
+</div>
+
+<!-- Filtre + tableau -->
+<div class="filter-bar">
+  <label>Appareil :
+    <select id="filter-device">
+      <option value="">Tous</option>
+    </select>
+  </label>
+  <label>Capteur :
+    <select id="filter-sensor">
+      <option value="">Tous</option>
+      <option value="temperature">Température</option>
+      <option value="humidity">Humidité</option>
+    </select>
+  </label>
+  <button onclick="applyFilter()">Filtrer</button>
+</div>
+
+<table>
+  <thead>
+    <tr>
+      <th>#</th><th>Device</th><th>Capteur</th>
+      <th>Valeur</th><th>Unité</th><th>Date / Heure</th>
+    </tr>
+  </thead>
+  <tbody id="table-body"></tbody>
+</table>
+
+<script>
+const MAX_POINTS = 40;
+
+// ── Graphiques ──────────────────────────────────────
+function chartConfig(label, color) {
+  return {
+    type: "line",
+    data: { labels: [], datasets: [{ label, data: [],
+      borderColor: color, backgroundColor: color + "22",
+      tension: 0.3, pointRadius: 3, fill: true }] },
+    options: {
+      animation: false,
+      scales: { x: { display: true }, y: { beginAtZero: false } },
+      plugins: { legend: { display: false } }
+    }
+  };
+}
+
+const tempChart  = new Chart(document.getElementById("tempChart"),  chartConfig("Température (°C)", "#e05030"));
+const humidChart = new Chart(document.getElementById("humidChart"), chartConfig("Humidité (%)",      "#2a7acc"));
+
+function addPoint(chart, label, value) {
+  chart.data.labels.push(label);
+  chart.data.datasets[0].data.push(value);
+  if (chart.data.labels.length > MAX_POINTS) {
+    chart.data.labels.shift();
+    chart.data.datasets[0].data.shift();
+  }
+  chart.update();
+}
+
+// ── Tableau ─────────────────────────────────────────
+function addRow(r, prepend = false) {
+  const tbody = document.getElementById("table-body");
+  const tr    = document.createElement("tr");
+  tr.innerHTML = `
+    <td>${r.id}</td>
+    <td>${r.device_id}</td>
+    <td>${r.sensor}</td>
+    <td><strong>${r.value}</strong></td>
+    <td>${r.unit}</td>
+    <td>${r.timestamp}</td>`;
+  if (prepend) tbody.insertBefore(tr, tbody.firstChild);
+  else         tbody.appendChild(tr);
+}
+
+// ── Chargement initial ──────────────────────────────
+function loadData(deviceId = "", sensor = "") {
+  let url = `/api/data?limit=100`;
+  if (deviceId) url += `&device_id=${deviceId}`;
+  if (sensor)   url += `&sensor=${sensor}`;
+
+  fetch(url).then(r => r.json()).then(rows => {
+    document.getElementById("table-body").innerHTML = "";
+    document.getElementById("total-count").textContent = rows.length;
+
+    rows.forEach(r => {
+      addRow(r);
+      if (r.sensor === "temperature") addPoint(tempChart,  r.timestamp.slice(11), r.value);
+      if (r.sensor === "humidity")    addPoint(humidChart, r.timestamp.slice(11), r.value);
+    });
+
+    // Dernières valeurs pour les cartes
+    const lastTemp  = [...rows].reverse().find(r => r.sensor === "temperature");
+    const lastHumid = [...rows].reverse().find(r => r.sensor === "humidity");
+    if (lastTemp)  document.getElementById("last-temp").textContent  = lastTemp.value;
+    if (lastHumid) document.getElementById("last-humid").textContent = lastHumid.value;
+  });
+}
+
+// ── Liste des devices pour le filtre ────────────────
+fetch("/api/devices").then(r => r.json()).then(devices => {
+  const sel = document.getElementById("filter-device");
+  document.getElementById("device-count").textContent = devices.length;
+  devices.forEach(d => {
+    const opt = document.createElement("option");
+    opt.value = d; opt.textContent = d;
+    sel.appendChild(opt);
+  });
+});
+
+function applyFilter() {
+  const device = document.getElementById("filter-device").value;
+  const sensor = document.getElementById("filter-sensor").value;
+  loadData(device, sensor);
+}
+
+loadData();
+
+// ── WebSocket temps réel ─────────────────────────────
+const ws     = new WebSocket(`ws://${location.host}/ws/dashboard`);
+const status = document.getElementById("ws-status");
+
+ws.onopen  = () => { status.textContent = "Connecté en temps réel"; status.className = "status connected"; };
+ws.onclose = () => { status.textContent = "Déconnecté"; status.className = "status disconnected"; };
+
+ws.onmessage = (event) => {
+  const msg = JSON.parse(event.data);
+  if (msg.type !== "new_readings") return;
+
+  msg.data.forEach(r => {
+    // Cartes
+    if (r.sensor === "temperature") document.getElementById("last-temp").textContent  = r.value;
+    if (r.sensor === "humidity")    document.getElementById("last-humid").textContent = r.value;
+
+    // Graphiques
+    if (r.sensor === "temperature") addPoint(tempChart,  r.timestamp.slice(11), r.value);
+    if (r.sensor === "humidity")    addPoint(humidChart, r.timestamp.slice(11), r.value);
+
+    // Tableau
+    addRow(r, true);
+  });
+
+  document.getElementById("total-count").textContent =
+    parseInt(document.getElementById("total-count").textContent) + msg.data.length;
+};
+</script>
+</body>
+</html>
